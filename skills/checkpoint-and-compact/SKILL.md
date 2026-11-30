@@ -1,15 +1,16 @@
 ---
 name: checkpoint-and-compact
-description: Use when Wes asks a T3 seat, on any model, to "checkpoint and compact", "compact and wake", "compact yourself", or "make a new session to compact and give you a wake-up poke". The seat saves its checkpoint, writes its own wake-up note, and launches a cheap helper thread that compacts the seat's thread once idle, confirms it happened, and delivers the note. On request only; automatic compaction is card #1439's.
+description: Use when Wes asks a T3 seat, on any model, to "checkpoint and compact", "compact and wake", "compact yourself", or "make a new session to compact and give you a wake-up poke". The seat saves its checkpoint, writes its own wake-up note, and launches a cheap helper thread that compacts the seat's thread once idle, checks it happened, and delivers the note. On request only; automatic compaction is card #1439's.
 ---
 
 # Checkpoint and compact
 
 A thread can't compact itself mid-turn. The seat saves its state, writes the note its
-post-compact self needs, hands both to a helper thread, and ends its turn. Works for any
-model T3 runs; only the compact command and its proof differ by harness (table below).
-Proven on Claude seats: the Meta lead 2026-11-21 (718K → 26K tokens) and the Quadron lead
-2026-11-30 (868K → 20.1K tokens; wake delivered and acted on).
+post-compact self needs, hands both to a helper thread, and ends its turn. The steps are
+the same on any model; only the compact line and its proof differ by harness (table
+below). Proven on Claude seats: the Meta lead 2026-11-21 (718K → 26K tokens, per Meta's
+design note `notes/auto-compact-checkpoint-wake-2026-11-21.md`) and the Quadron lead
+2026-11-30 (868K → 20.1K tokens on T3's compaction marker; wake delivered and acted on).
 
 ## Who runs it
 
@@ -18,6 +19,8 @@ Proven on Claude seats: the Meta lead 2026-11-21 (718K → 26K tokens) and the Q
   drafts the wake note and tells Wes to ask the main thread.
 - Never in a `thread:delegated-task:*` child. T3 threads only: outside T3 there is no
   cross-thread send.
+- A harness the table below doesn't list: still checkpoint and write the wake note, then
+  tell Wes there is no known compact command for it yet. Launch no helper.
 
 ## 1. Checkpoint
 
@@ -49,12 +52,14 @@ to this thread and collides with the compact and the wake.
 
 - model: the `cheap-check` row of `bin/board routing` (instance/model, split at the
   slash). Never a top-tier model for this.
-- title `<Seat> · compact and wake-up`; clientRequestId `<seat>-compact-<YYYY-MM-DD-HHMM>`,
-  so a retry can't start a second helper.
+- title `<Seat> · compact and wake-up`.
+- clientRequestId `<seat>-compact-<checkpoint commit>`. Make it once and reuse that exact
+  value on any retry. Before retrying, look for a helper already launched under that
+  title (`t3_thread_search`) and let it finish instead.
 - message: the helper brief below, filled in.
 
 End the turn at once with a short note to Wes: checkpoint commit, helper link, what's
-still his. The helper can't start until this thread is idle.
+still his. The helper won't send the compact until this thread is idle.
 
 ## Helper brief
 
@@ -63,32 +68,40 @@ role: helper. Wes asked (<thread>, <time>): "<his words>". <Seat> saved its chec
 (<repo> <commit>, pushed). Your only job: compact one thread and deliver its wake note.
 Touch no files, cards or other threads; start no helpers.
 Target: threadId <id>, environmentId <env> ("<title>"), harness <harness>.
-1. t3_thread_wait on the target until status is completed. It can return timedOut
-   early; call it again.
+1. t3_thread_wait on the target. While its run is not finished, call it again (it can
+   return timedOut early). If that run ends interrupted or cancelled, Wes may have
+   stopped it: send nothing, settle, and say so.
 2. t3_thread_send the compact line below, mode "queue". Keep its runId and wait on that
-   run the same way.
-3. t3_thread_read the target (activity, limit 5) and check the proof: <proof line>.
-4. Proof found: send the wake note verbatim, mode "queue"; don't wait for the answer.
-   No proof: don't retry, don't send the wake. Send one line instead:
-   "Compact didn't take (<what you saw>); nothing else was sent."
-5. Settle yourself (t3_thread_organize). End with two lines: did the compact happen
-   (how you could tell), and was the wake sent.
+   run the same way, with the same stop rule.
+3. t3_thread_read the target's activity, paging back with beforePosition until you reach
+   that run's first item. Look for a completed item of type "compaction" with that runId.
+   Outcome: confirmed (the proof line below is met), unconfirmed (an item is there but
+   the proof line isn't met), or failed (no compaction item, or the run failed).
+4. Send exactly one message, mode "queue", and don't wait for its answer.
+   Confirmed: the wake note, verbatim.
+   Otherwise: "Compact <unconfirmed|failed>: <what you saw>. Tell Wes this first. Don't
+   retry the compact." then a blank line, then the wake note.
+   Never send the compact line a second time.
+5. Settle yourself (t3_thread_organize). End with two lines: the outcome and how you
+   could tell, and what you sent.
 Compact line: <from the table>
+Proof line: <from the table>
 Wake note (verbatim): <step 3>
 ```
 
+The wake goes out even when the compact isn't confirmed: it only asks the seat to reread
+its saved state and continue assigned work, which is safe either way, and a seat left
+idle would hide the failure.
+
 ## By harness
 
-| Seat's harness | Compact line | Proof it happened | Status |
+| Seat's harness | Compact line | Proof line | Outcome when the item is there |
 |---|---|---|---|
-| Claude (claudeAgent, claude_bridge) | `/compact`, optionally followed by `Keep: <role>, <task>, <pointers>, <holds>` | an item of type "compaction" ("Context compacted") in that run | proven 11-21, 11-30 |
-| Codex | exactly `/compact`, nothing after it | a compaction item in that run | untested across threads |
-| Grok | exactly `/compact` | a compaction item in that run; the native compaction count rising is the stronger sign, but its file lives on the seat's machine | untested across threads |
+| Claude (claudeAgent, claude_bridge) | `/compact`, optionally followed by `Keep: <role>, <task>, <pointers>, <holds>` | completed compaction item in that run | confirmed (proven 11-21, 11-30) |
+| Codex | exactly `/compact`, nothing after it | completed compaction item in that run | unconfirmed until a cross-thread run is qualified |
+| Grok | exactly `/compact` | native compaction count went up; T3's item alone can be made by its adapter, and the count lives in a session file on the seat's machine | unconfirmed until a cross-thread run is qualified |
 
-A harness not listed: exactly `/compact`, and treat it as untested. On an untested
-harness, a helper that can see only the compaction item reports the compact as
-"unconfirmed" rather than proven. The first run on any untested harness gets reported to
-Wes either way.
+When a Codex or Grok run is qualified, change its last column here.
 
 ## After the wake
 
