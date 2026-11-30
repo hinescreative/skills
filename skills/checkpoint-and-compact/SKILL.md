@@ -75,8 +75,9 @@ Target: threadId <id>, environmentId <env> ("<title>"), harness <harness>.
    run the same way, with the same stop rule.
 3. t3_thread_read the target's activity, paging back with beforePosition until you reach
    that run's first item. Look for a completed item of type "compaction" with that runId.
-   Outcome: confirmed (the proof line below is met), unconfirmed (an item is there but
-   the proof line isn't met), or failed (no compaction item, or the run failed).
+   Outcome: failed (no compaction item, or the run failed); confirmed (the item is there,
+   the proof line is met, and the harness status below says confirmed); otherwise
+   unconfirmed.
 4. Send exactly one message, mode "queue", and don't wait for its answer.
    Confirmed: the wake note, verbatim.
    Otherwise: "Compact <unconfirmed|failed>: <what you saw>. Tell Wes this first. Don't
@@ -86,6 +87,7 @@ Target: threadId <id>, environmentId <env> ("<title>"), harness <harness>.
    could tell, and what you sent.
 Compact line: <from the table>
 Proof line: <from the table>
+Harness status: <from the table: confirmed or unconfirmed>
 Wake note (verbatim): <step 3>
 ```
 
@@ -95,13 +97,13 @@ idle would hide the failure.
 
 ## By harness
 
-| Seat's harness | Compact line | Proof line | Outcome when the item is there |
+| Seat's harness | Compact line | Proof line | Harness status |
 |---|---|---|---|
 | Claude (claudeAgent, claude_bridge) | `/compact`, optionally followed by `Keep: <role>, <task>, <pointers>, <holds>` | completed compaction item in that run | confirmed (proven 11-21, 11-30) |
 | Codex | exactly `/compact`, nothing after it | completed compaction item in that run | unconfirmed until a cross-thread run is qualified |
 | Grok | exactly `/compact` | native compaction count went up; T3's item alone can be made by its adapter, and the count lives in a session file on the seat's machine | unconfirmed until a cross-thread run is qualified |
 
-When a Codex or Grok run is qualified, change its last column here.
+When a Codex or Grok run is qualified, change its harness status here.
 
 ## After the wake
 
